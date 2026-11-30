@@ -61,6 +61,75 @@ static int read_conf(char *su_manager, size_t su_manager_size, int *soft_reboot,
     *disable_modules = conf_true(buf, "disable_modules");
     return 0;
 }
+/* Оригинальное значение panic_on_oops — для диагностики в логе. */
+static int g_panic_on_oops_orig = -1;
+
+static void touch(const char *path);
+
+/* Снять бомбу с panic_on_oops ДО late-load.
+ *
+ * Причина паник на vivo: ksud late-load при "Crowning manager" вешает
+ * fsnotify-хук track_throne, который на .cpp переименование в /data/app
+ * синхронно обходит каталог (search_manager -> f2fs_readdir). Если в этот
+ * момент PackageManager как раз делает rename (переустановка уже
+ * установленного менеджера, чистка кеша dex, обновление чужого пакета),
+ * dentry успевает освободиться — my_actor получает LIST_POISON2
+ * (dead000000000122) и ядро уходит в level 0 translation fault.
+ *
+ * Стоковый vivo держит panic_on_oops=1, поэтому ЛЮБОЙ такой oops — это
+ * немедленный ребут машины. Лог при этом уже успел напечатать SUCCESS:
+ * root реально получен, но устройство перезагружается и пользователь
+ * видит "root не работает".
+ *
+ * Ставим 0 заранее: oops остаётся oops'ом (умрёт затронутая задача,
+ * в логе будет след), но ядро продолжает жить и root остаётся живым.
+ * После late-load не возвращаем обратно: KSU-хук активен всё время
+ * работы root, повторная паника так же нежелательна. */
+static void defuse_panic_on_oops(void)
+{
+    static const char *keys[] = {
+        "/proc/sys/kernel/panic_on_oops",
+        "/proc/sys/kernel/panic_on_warn",
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        int rfd = open(keys[i], O_RDONLY);
+        if (rfd < 0) continue;
+        char cur[16] = {0};
+        int n = read(rfd, cur, sizeof(cur) - 1);
+        close(rfd);
+        if (n <= 0) continue;
+        int val = atoi(cur);
+        if (i == 0) g_panic_on_oops_orig = val;
+        if (val == 0) continue;              /* уже выключено */
+        int wfd = open(keys[i], O_WRONLY);
+        if (wfd < 0) continue;
+        write(wfd, "0", 1);
+        close(wfd);
+    }
+    /* Отметка для приложения: бомба снята ещё до late-load. */
+    if (g_panic_on_oops_orig > 0)
+        touch("/dev/dfmpo");
+}
+
+/* Дождаться затишья перед late-load: пока loadavg высокий, PackageManager
+ * и dex2oat активно переименовывают файлы в /data/app — ровно та гонка,
+ * из-за которой падает track_throne. Не блокируемся навсегда: таймаут. */
+static void wait_quiet_load(void)
+{
+    for (int i = 0; i < 20; i++) {           /* максимум ~10 с */
+        int fd = open("/proc/loadavg", O_RDONLY);
+        if (fd < 0) return;
+        char buf[64] = {0};
+        int n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n <= 0) return;
+        char *end;
+        double load = strtod(buf, &end);
+        if (end == buf) return;
+        if (load < 4.0) return;
+        sleep(1);
+    }
+}
 
 static int adopt_zygote_env(void)
 {
@@ -240,6 +309,11 @@ int main(void)
     }
     touch("/dev/dfm1");
 
+    /* Снимаем panic_on_oops ДО любого KSU-кода: именно стоковый
+     * panic_on_oops=1 превращает безобидный oops в ребут машины ещё
+     * до того, как приложение успевает его выключить. */
+    defuse_panic_on_oops();
+
     touch("/dev/dfm7");
     if (adopt_zygote_env() == 0)
         touch("/dev/dfm2");
@@ -256,6 +330,9 @@ int main(void)
         touch("/dev/dfmw2");
 
     touch("/dev/dfm4");
+    /* Затишье перед late-load: track_throne ловит rename в /data/app,
+     * а PackageManager/dex2oat в этот момент не должны его дёргать. */
+    wait_quiet_load();
     /* --allow-shell: shell-домен adb получает root БЕЗ диалога менеджера
      * (наш основной канал: persist-порт + ключ живут через ребуты).
      * Флаг поддерживают не все ksud — при отказе повторяем без него */
