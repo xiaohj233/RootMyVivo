@@ -32,7 +32,7 @@ data class AppUpdate(
 object AppUpdater {
 
     private const val TAG = "NeoUpdater"
-    const val REPO = "zenyxx-xd/RootMyVivo"
+    const val REPO = "xiaohj233/RootMyVivo"
     private const val API = "https://api.github.com/repos/$REPO/releases"
     private val ASSET_RE = Regex("""RootMyVivo-v?[\w.\-]+\.apk""", RegexOption.IGNORE_CASE)
 
