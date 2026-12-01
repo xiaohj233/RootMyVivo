@@ -57,14 +57,16 @@ jobs:
           echo "no signing key configured - release APK will be unsigned"
           exit 0
         fi
-        echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+        echo "$KEYSTORE_B64" | base64 -d > release.jks
+        test -s release.jks || { echo "::error::keystore decode failed"; exit 1; }
+        echo "keystore bytes: $(wc -c < release.jks)"
         {
-          printf 'storeFile=%s\n' "$RUNNER_TEMP/release.jks"
+          printf 'storeFile=release.jks\n'
           printf 'storePassword=%s\n' "$RELEASE_STORE_PASSWORD"
           printf 'keyAlias=%s\n' "$RELEASE_KEY_ALIAS"
           printf 'keyPassword=%s\n' "$RELEASE_KEY_PASSWORD"
         } > keystore.properties
-        chmod 600 keystore.properties
+        chmod 600 keystore.properties release.jks
 
     - name: Read version
       id: ver
@@ -85,12 +87,10 @@ jobs:
       run: |
         APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
         echo "apk: $APK"
-        if unzip -l "$APK" | grep -q 'META-INF/.*\.RSA'; then
-          echo "signed (v1 present)"
-        else
-          echo "::warning::no v1 signature block - checking v2/v3 via apksigner"
-        fi
-        "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs "$APK" || {
+        echo "props:"; sed 's/=.*/=<hidden>/' keystore.properties 2>/dev/null || echo "keystore.properties MISSING"
+        AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+        echo "apksigner: $AS"
+        "$AS" verify --print-certs "$APK" || {
           echo "::error::release APK is not signed"
           exit 1
         }
