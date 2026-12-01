@@ -3,63 +3,146 @@ name: Build APK
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish a GitHub Release from this run (uses versionName as tag)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    
+
     steps:
     - uses: actions/checkout@v4
-    
-    - name: Set up JDK 17
+
+    - name: Set up JDK 21
       uses: actions/setup-java@v4
       with:
         java-version: '21'
         distribution: 'temurin'
-    
-    - name: Setup Android SDK
-      uses: android-actions/setup-android@v3
-    
+
+    - name: Accept Android SDK licenses
+      # android-actions/setup-android@v3 blocks on an interactive license prompt
+      # ("7 of 8 SDK package licenses not accepted ... (y/N)?"), which is why the
+      # upstream workflow has been failing here. The runner image already ships
+      # every platform/build-tool AGP needs; only the licenses are missing.
+      run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v3
-    
+
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
-    
-    - name: Build Debug APK
-      run: ./gradlew :app:assembleDebug
-    
-    - name: Build Release APK (unsigned)
-      run: ./gradlew :app:assembleRelease || true
-    
-    - name: Upload Debug APK
+
+    - name: Restore signing key
+      # The keystore lives in repo secrets so every release is signed with the
+      # same identity - otherwise each build would be un-installable over the
+      # previous one. Skipped when the secrets are absent (plain CI build).
+      env:
+        KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+        RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+        RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+      run: |
+        if [ -z "$KEYSTORE_B64" ]; then
+          echo "no signing key configured - release APK will be unsigned"
+          exit 0
+        fi
+        echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+        {
+          printf 'storeFile=%s\n' "$RUNNER_TEMP/release.jks"
+          printf 'storePassword=%s\n' "$RELEASE_STORE_PASSWORD"
+          printf 'keyAlias=%s\n' "$RELEASE_KEY_ALIAS"
+          printf 'keyPassword=%s\n' "$RELEASE_KEY_PASSWORD"
+        } > keystore.properties
+        chmod 600 keystore.properties
+
+    - name: Read version
+      id: ver
+      run: |
+        V=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+        echo "name=$V" >> "$GITHUB_OUTPUT"
+        echo "versionName is $V"
+
+    - name: Build release APK
+      run: ./gradlew :app:assembleRelease --no-daemon
+
+    - name: Build debug APK
+      run: ./gradlew :app:assembleDebug --no-daemon
+
+    - name: Verify signature
+      # A release built without a keystore is useless for updates, so fail loudly
+      # instead of silently uploading an unsigned artifact.
+      run: |
+        APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+        echo "apk: $APK"
+        if unzip -l "$APK" | grep -q 'META-INF/.*\.RSA'; then
+          echo "signed (v1 present)"
+        else
+          echo "::warning::no v1 signature block - checking v2/v3 via apksigner"
+        fi
+        "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs "$APK" || {
+          echo "::error::release APK is not signed"
+          exit 1
+        }
+
+    - name: Upload release APK
+      uses: actions/upload-artifact@v4
+      with:
+        name: rootmyvivo-release
+        path: app/build/outputs/apk/release/*.apk
+
+    - name: Upload debug APK
       uses: actions/upload-artifact@v4
       with:
         name: rootmyvivo-debug
         path: app/build/outputs/apk/debug/*.apk
-    
-    - name: Upload Release APK  
-      uses: actions/upload-artifact@v4
-      with:
-        name: rootmyvivo-release-unsigned
-        path: app/build/outputs/apk/release/*.apk
-        if-no-files-found: ignore
 
   release:
     needs: build
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    # Publish on a v* tag, or on a manual run with publish_release ticked.
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release
     permissions:
       contents: write
+
     steps:
+    - uses: actions/checkout@v4
+
+    - name: Read version
+      id: ver
+      run: |
+        V=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+        echo "name=$V" >> "$GITHUB_OUTPUT"
+
     - uses: actions/download-artifact@v4
       with:
-        name: rootmyvivo-debug
-    - uses: softprops/action-gh-release@v1
-      with:
-        files: "*.apk"
-        generate_release_notes: true
+        name: rootmyvivo-release
+        path: out
 
+    - name: Rename and checksum
+      run: |
+        cd out
+        SRC=$(ls *.apk | head -1)
+        mv "$SRC" "RootMyVivo-${{ steps.ver.outputs.name }}.apk"
+        sha256sum *.apk > SHA256SUMS.txt
+        ls -la
+
+    - uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v${{ steps.ver.outputs.name }}
+        name: RootMyVivo ${{ steps.ver.outputs.name }}
+        files: |
+          out/*.apk
+          out/SHA256SUMS.txt
+        generate_release_notes: true
+        fail_on_unmatched_files: true
