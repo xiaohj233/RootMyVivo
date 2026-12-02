@@ -1,49 +1,62 @@
 # Licensing notice
 
-This repository is a fork of [`zenyxx-xd/RootMyVivo`](https://github.com/zenyxx-xd/RootMyVivo)
-and is kept for personal use and for submitting changes back upstream.
-It is **not** a re-licensing of the upstream project.
+This repository is a fork of [`zenyxx-xd/RootMyVivo`](https://github.com/zenyxx-xd/RootMyVivo).
+It exists to test a fix and to send that fix back upstream. It is not a
+relicensing of anything.
 
-## Upstream
+## The upstream project has no license
 
-`zenyxx-xd/RootMyVivo` ships **no license file**, so by default all rights are
-reserved by its author. Nothing in this fork changes that. Baseline permission
-to use, copy, or redistribute the upstream code must come from the upstream
-author, not from this fork.
+`zenyxx-xd/RootMyVivo` ships no `LICENSE` file and its READMEs contain no
+licensing or credits section, so by default its author reserves all rights.
+That is a gap in the upstream project, and this fork cannot close it.
 
-## `lkm/` - GPL-2.0
+**Nothing here grants you any right to the upstream code.** If you need
+permission to use, modify, or redistribute it, ask the upstream author.
 
-Everything under `lkm/` is a port of
-[`DONGDERS/DirtyFalg-vr`](https://github.com/DONGDERS/DirtyFalg-vr), which is
-GPL-2.0. The full license text is kept at [`lkm/LICENSE`](lkm/LICENSE), and the
-provenance chain is documented in the file header of `lkm/dfroot.c`:
+## Where GPL-2.0 code actually is
 
-```
-diabl0w/DFRoot            GPL-2.0
-  mitschud/DirtyFrag      GPL-2.0
-     DONGDERS/DirtyFalg-vr GPL-2.0
-        lkm/dfroot.c (this fork)
-```
+The native layer is derived from [`diabl0w/DFRoot`](https://github.com/diabl0w/DFRoot),
+which is GPL-2.0. Measured against DFRoot's `app/src/main/jni/`:
 
-The GPL-2.0 scope covers `lkm/` only. It does not extend to the rest of this
-repository - see below.
+| File | Relation to DFRoot |
+|---|---|
+| `aes256.h` | byte-identical |
+| `splicehelper.c` | byte-identical |
+| `include.inc` | byte-identical |
+| `dfexp.c` | modified, 58.7% of lines shared |
+| `elf_parser.c` | modified, 58.5% of lines shared |
+| `bootstrap.c` | modified, 43.3% of lines shared |
+| `libcxx.S` | modified |
+| `lkm/dfroot.c` | port of `DONGDERS/DirtyFalg-vr` (GPL-2.0) |
 
-## Why the rest is not GPL
+`dfexp.c`'s own header says it is written "on top of DFRoot sources"
+("поверх исходников DFRoot"). The GPL-2.0 obligation for this code belongs to
+whoever distributes it, and this fork does distribute it: binaries built from
+these sources are published in Releases, and the corresponding source is the
+tag each release names.
 
-`libdfroot.so` is a standalone PIE executable, launched via `ProcessBuilder`
-with command-line arguments. It is not loaded as a JNI library and shares no
-symbols with the Kotlin layer (`readelf -d` shows only `libc`/`libdl`/`liblog`;
-`nm -D --defined-only` exports nothing). The two components communicate only
-through argv and sockets, which is mere aggregation rather than a derived work.
+The full GPL-2.0 text is kept at [`lkm/LICENSE`](lkm/LICENSE). It is not at the
+repository root because the root also contains upstream code that this fork has
+no standing to license.
 
-## Releases
+## DFRoot is itself assembled
 
-Binary releases built from this fork are published for convenience. The exact
-source they were built from is the commit tagged in each release. If you need
-the source for a given APK, see the release notes for the commit SHA.
+DFRoot credits [`lsposed/lspromise`](https://github.com/lsposed/lspromise),
+[`polygraphene/DFReroot`](https://github.com/polygraphene/DFReroot), and
+[`combeng6th/DirtyInit`](https://github.com/combeng6th/DirtyInit). Its ability to
+be GPL-2.0 depends on those projects. This fork takes no position on that chain
+beyond saying the GPL-2.0 text applies to the files listed above.
 
-## Fourth-party components
+## The Kotlin layer
 
-The `ko` binaries under `app/src/main/jni/ko/` predate `lkm/` - upstream has
-been shipping compiled `.ko` files without accompanying source since v1.3.3.
-This fork does not claim any license for those upstream binaries.
+`app/src/main/java/` is upstream work. It calls the native binary through
+`ProcessBuilder`, but it is not copied from DFRoot's `ExploitRunner.java` - the
+two differ in language and structure while sharing an argv contract. This fork
+makes no claim about its licensing either way.
+
+## What this fork does claim
+
+Only the files this fork actually wrote, and only to the extent they are new:
+the W1c changes in `lkm/dfroot.c`, the `--vr-auto`/`--vr-off` handling in
+`dfexp.c`, `lkm/Makefile`, `lkm/README.md`, and the two `tools/` scripts.
+Nothing else.
